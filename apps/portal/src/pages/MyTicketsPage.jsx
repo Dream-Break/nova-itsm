@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Send, Star, CheckCircle2, RotateCcw } from 'lucide-react';
+import {
+  Send,
+  Star,
+  CheckCircle2,
+  RotateCcw,
+  BellRing,
+  Undo2,
+  ArrowRight,
+  Check,
+  Clock,
+  ChevronDown,
+} from 'lucide-react';
 import { apiFetch, formatDateTime } from '../api';
 
 const STATUS_META = {
@@ -9,16 +20,24 @@ const STATUS_META = {
   pending: { label: '等待确认', dot: 'bg-amber-500' },
   resolved: { label: '已解决', dot: 'bg-emerald-500' },
   closed: { label: '已关闭', dot: 'bg-zinc-400' },
-  cancelled: { label: '已取消', dot: 'bg-zinc-400' },
+  cancelled: { label: '已撤回', dot: 'bg-zinc-400' },
+  submitted: { label: '已提交', dot: 'bg-sky-500' },
+  pending_approval: { label: '审批中', dot: 'bg-amber-500' },
+  approved: { label: '已批准', dot: 'bg-indigo-500' },
+  rejected: { label: '已驳回', dot: 'bg-rose-500' },
+  in_fulfillment: { label: '办理中', dot: 'bg-blue-600' },
+  fulfilled: { label: '已交付', dot: 'bg-emerald-500' },
 };
 
-export default function MyTicketsPage({ initialId = null }) {
+export default function MyTicketsPage({ initialType = null, initialId = null }) {
+  const [tab, setTab] = useState('all');
   const [tickets, setTickets] = useState([]);
-  const [selectedId, setSelectedId] = useState(initialId ? Number(initialId) : null);
+  const [selected, setSelected] = useState(initialType && initialId ? { type: initialType, id: initialId } : null);
   const [detail, setDetail] = useState(null);
   const [reply, setReply] = useState('');
   const [rating, setRating] = useState(5);
   const [csatComment, setCsatComment] = useState('');
+  const [showFormSummary, setShowFormSummary] = useState(true);
   const [notice, setNotice] = useState('');
 
   function flash(msg) {
@@ -27,18 +46,25 @@ export default function MyTicketsPage({ initialId = null }) {
   }
 
   async function loadList() {
-    const incRes = await apiFetch('/api/incidents?view=my_submitted');
-    const list = (incRes.incidents || []).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const [incRes, reqRes] = await Promise.all([
+      apiFetch('/api/incidents?view=my_submitted'),
+      apiFetch('/api/requests?view=my_submitted'),
+    ]);
+    const list = [
+      ...(incRes.incidents || []).map((i) => ({ ...i, ticket_type: 'incident' })),
+      ...(reqRes.requests || []).map((r) => ({ ...r, ticket_type: 'service_request' })),
+    ].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     setTickets(list);
-    if (!selectedId && list.length > 0) {
-      setSelectedId(list[0].id);
+    if (!selected && list.length > 0) {
+      setSelected({ type: list[0].ticket_type, id: list[0].id });
     }
   }
 
-  async function loadDetail(id = selectedId) {
-    if (!id) return;
-    const res = await apiFetch(`/api/incidents/${id}`);
-    setDetail(res);
+  async function loadDetail(sel = selected) {
+    if (!sel) return;
+    const url = sel.type === 'incident' ? `/api/incidents/${sel.id}` : `/api/requests/${sel.id}`;
+    const res = await apiFetch(url);
+    setDetail({ type: sel.type, ...res });
   }
 
   useEffect(() => {
@@ -46,19 +72,21 @@ export default function MyTicketsPage({ initialId = null }) {
   }, []);
 
   useEffect(() => {
-    if (selectedId) loadDetail(selectedId);
-  }, [selectedId]);
+    if (selected) loadDetail(selected);
+  }, [selected?.type, selected?.id]);
 
   async function sendReply(e) {
     e.preventDefault();
-    if (!reply.trim() || !selectedId) return;
-    await apiFetch(`/api/incidents/${selectedId}/logs`, { method: 'POST', body: { content: reply.trim(), is_public: true } });
+    if (!reply.trim() || !selected) return;
+    const url = selected.type === 'incident' ? `/api/incidents/${selected.id}/logs` : `/api/requests/${selected.id}/logs`;
+    await apiFetch(url, { method: 'POST', body: { content: reply.trim(), is_public: true } });
     setReply('');
     loadDetail();
   }
 
   async function submitCsat() {
-    await apiFetch(`/api/incidents/${selectedId}/csat`, { method: 'POST', body: { score: rating, comment: csatComment } });
+    const url = selected.type === 'incident' ? `/api/incidents/${selected.id}/csat` : `/api/requests/${selected.id}/csat`;
+    await apiFetch(url, { method: 'POST', body: { score: rating, comment: csatComment } });
     setCsatComment('');
     flash('感谢您的评价，工单已确认关闭');
     await loadList();
@@ -66,24 +94,55 @@ export default function MyTicketsPage({ initialId = null }) {
   }
 
   async function reopenIncident() {
-    await apiFetch(`/api/incidents/${selectedId}/transition`, { method: 'POST', body: { toStatus: 'in_progress' } });
+    await apiFetch(`/api/incidents/${selected.id}/transition`, { method: 'POST', body: { toStatus: 'in_progress' } });
     flash('已重新打开工单，工程师将继续跟进');
     await loadList();
     await loadDetail();
   }
 
-  const current = detail?.incident || null;
+  async function remindPendingApproval() {
+    const pendingApp = (detail?.approvals || []).find((a) => a.status === 'pending');
+    if (!pendingApp) return;
+    await apiFetch(`/api/approvals/${pendingApp.id}/remind`, { method: 'POST' });
+    flash(`已向当前审批人「${pendingApp.approver_name}」发送催办提醒`);
+  }
+
+  async function withdrawRequest() {
+    await apiFetch(`/api/requests/${selected.id}/cancel`, { method: 'POST' });
+    flash('已撤回该服务申请');
+    await loadList();
+    await loadDetail();
+  }
+
+  const visible = tickets.filter((t) => tab === 'all' || t.ticket_type === tab);
+  const current = detail ? (detail.type === 'incident' ? detail.incident : detail.request) : null;
+  const formEntries = Object.entries(current?.form_data || {});
 
   return (
     <div className="space-y-5 page-enter">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-zinc-950 tracking-tight">我的报修工单</h1>
-          <p className="text-xs text-zinc-500 mt-0.5">实时追踪故障处理进度、工程师回复与满意度确认</p>
+          <h1 className="text-xl sm:text-2xl font-bold text-zinc-950 tracking-tight">我的工单与申请进度</h1>
+          <p className="text-xs text-zinc-500 mt-0.5">查看提交详情、审批流转与实时沟通记录</p>
         </div>
-        <span className="px-3 py-1.5 rounded-full bg-zinc-900 text-white text-xs font-medium">
-          全部故障 ({tickets.length})
-        </span>
+        {/* Unified Obsidian Black Filter Pills */}
+        <div className="flex gap-1.5">
+          {[
+            { id: 'all', label: `全部 (${tickets.length})` },
+            { id: 'incident', label: '故障报修' },
+            { id: 'service_request', label: '服务申请' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
+                tab === t.id ? 'bg-zinc-900 text-white' : 'bg-white border border-zinc-200 text-zinc-600 hover:border-zinc-300'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {notice && (
@@ -93,18 +152,21 @@ export default function MyTicketsPage({ initialId = null }) {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left List with Whisper-Thin Scrollbar & Consistent Created Date */}
         <div className="lg:col-span-4 bg-white border border-zinc-200/90 rounded-2xl divide-y divide-zinc-100 max-h-[72vh] overflow-y-auto thin-scroll">
-          {tickets.length === 0 ? (
-            <div className="p-10 text-center text-xs text-zinc-400">暂无报修记录</div>
+          {visible.length === 0 ? (
+            <div className="p-10 text-center text-xs text-zinc-400">暂无工单记录</div>
           ) : (
-            tickets.map((t) => {
-              const active = Number(selectedId) === Number(t.id);
+            visible.map((t) => {
+              const active = selected?.type === t.ticket_type && Number(selected?.id) === Number(t.id);
               const sm = STATUS_META[t.status] || { label: t.status, dot: 'bg-zinc-400' };
               return (
                 <button
-                  key={t.id}
-                  onClick={() => setSelectedId(t.id)}
-                  className={`w-full p-4 text-left transition relative ${active ? 'bg-zinc-50' : 'hover:bg-zinc-50/70'}`}
+                  key={`${t.ticket_type}-${t.id}`}
+                  onClick={() => setSelected({ type: t.ticket_type, id: t.id })}
+                  className={`w-full p-4 text-left transition relative ${
+                    active ? 'bg-zinc-50' : 'hover:bg-zinc-50/70'
+                  }`}
                 >
                   {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-zinc-950" />}
                   <div className="flex items-center justify-between gap-2">
@@ -122,11 +184,13 @@ export default function MyTicketsPage({ initialId = null }) {
           )}
         </div>
 
+        {/* Right Detail Panel */}
         <div className="lg:col-span-8">
           {!current ? (
-            <div className="bg-white border border-zinc-200/90 rounded-2xl p-14 text-center text-xs text-zinc-400">选择左侧工单查看处理详情</div>
+            <div className="bg-white border border-zinc-200/90 rounded-2xl p-14 text-center text-xs text-zinc-400">选择左侧记录查看处理详情</div>
           ) : (
-            <div className="bg-white border border-zinc-200/90 rounded-2xl p-5 sm:p-6 space-y-5 page-enter" key={current.id}>
+            <div className="bg-white border border-zinc-200/90 rounded-2xl p-5 sm:p-6 space-y-5 page-enter" key={`${detail.type}-${current.id}`}>
+              {/* Header + Dynamic Contextual Status Actions */}
               <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-zinc-100">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -146,8 +210,25 @@ export default function MyTicketsPage({ initialId = null }) {
                   </div>
                 </div>
 
+                {/* Dynamic Action Buttons by Ticket State */}
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {['resolved', 'pending'].includes(current.status) && (
+                  {detail.type === 'service_request' && current.status === 'pending_approval' && (
+                    <>
+                      <button
+                        onClick={remindPendingApproval}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 inline-flex items-center gap-1"
+                      >
+                        <BellRing className="w-3.5 h-3.5" /> 催办审批
+                      </button>
+                      <button
+                        onClick={withdrawRequest}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 inline-flex items-center gap-1"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" /> 撤回申请
+                      </button>
+                    </>
+                  )}
+                  {detail.type === 'incident' && ['resolved', 'pending'].includes(current.status) && (
                     <>
                       <button
                         onClick={submitCsat}
@@ -168,10 +249,104 @@ export default function MyTicketsPage({ initialId = null }) {
                 </div>
               </div>
 
-              {current.description && (
+              {/* "我当初填了什么" Form Submission Summary (Service Request or Incident Description) */}
+              {detail.type === 'service_request' && formEntries.length > 0 && (
+                <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/60 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowFormSummary((v) => !v)}
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-800 hover:bg-zinc-100/60 transition"
+                  >
+                    <span>申请表单内容摘要（{formEntries.length} 项）</span>
+                    <ChevronDown className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${showFormSummary ? 'rotate-180' : ''}`} />
+                  </button>
+                  {showFormSummary && (
+                    <div className="px-4 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-zinc-200/60">
+                      {formEntries.map(([k, v]) => {
+                        const label = (current.offering_form_schema || []).find((f) => f.key === k)?.label || k;
+                        return (
+                          <div key={k} className="text-xs">
+                            <div className="text-[11px] text-zinc-400">{label}</div>
+                            <div className="font-medium text-zinc-800 mt-0.5 whitespace-pre-wrap">{String(v || '-')}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {detail.type === 'incident' && current.description && (
                 <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200/70 text-xs text-zinc-700 leading-relaxed whitespace-pre-wrap">
                   <div className="text-[11px] font-semibold text-zinc-400 mb-1">故障描述</div>
                   {current.description}
+                </div>
+              )}
+
+              {/* Connected Approval Chain with → Arrows */}
+              {detail.type === 'service_request' && (detail.approvals || []).length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-zinc-800">审批流程</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {detail.approvals.map((a, idx) => {
+                      const isApproved = a.status === 'approved';
+                      const isPending = a.status === 'pending';
+                      const isRejected = a.status === 'rejected';
+                      return (
+                        <React.Fragment key={a.id}>
+                          <div
+                            className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center gap-2.5 ${
+                              isApproved
+                                ? 'bg-emerald-50/60 border-emerald-200 text-emerald-950'
+                                : isPending
+                                  ? 'bg-amber-50/70 border-amber-300 text-amber-950'
+                                  : isRejected
+                                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                                    : 'bg-zinc-50 border-zinc-200 text-zinc-500'
+                            }`}
+                          >
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                                isApproved
+                                  ? 'bg-emerald-600 text-white'
+                                  : isPending
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-zinc-200 text-zinc-500'
+                              }`}
+                            >
+                              {isApproved ? <Check className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                            </span>
+                            <div>
+                              <div className="font-semibold">{a.step_name}</div>
+                              <div className="text-[11px] opacity-80">
+                                {a.approver_name} · {isApproved ? '已同意' : isPending ? '审批中' : isRejected ? '已驳回' : '待流转'}
+                              </div>
+                            </div>
+                          </div>
+                          {idx < detail.approvals.length - 1 && (
+                            <ArrowRight className="w-4 h-4 text-zinc-300 shrink-0" />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Fulfillment Tasks */}
+              {detail.type === 'service_request' && (detail.tasks || []).length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-zinc-800">IT 履约进度</div>
+                  <div className="border border-zinc-200/80 rounded-xl divide-y divide-zinc-100">
+                    {detail.tasks.map((t) => (
+                      <div key={t.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                        <span className="font-medium text-zinc-800">{t.title}</span>
+                        <span className={t.status === 'completed' ? 'text-emerald-600 font-semibold' : 'text-zinc-500'}>
+                          {t.status === 'completed' ? '已完成' : t.status === 'in_progress' ? '办理中' : t.status === 'blocked' ? '等待前序' : '待办理'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -182,10 +357,11 @@ export default function MyTicketsPage({ initialId = null }) {
                 </div>
               )}
 
-              {current.status === 'resolved' && !current.csat_score && (
+              {/* Inline CSAT Rating Strip */}
+              {['resolved', 'fulfilled'].includes(current.status) && !current.csat_score && (
                 <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 space-y-3">
                   <div className="text-xs font-semibold text-zinc-900 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" /> 故障已解决，请对本次处理体验进行评分
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" /> 服务已交付，请对本次体验进行评分
                   </div>
                   <div className="flex items-center gap-1">
                     {[1, 2, 3, 4, 5].map((n) => (
@@ -209,6 +385,7 @@ export default function MyTicketsPage({ initialId = null }) {
                 </div>
               )}
 
+              {/* Conversation */}
               <div className="space-y-3 pt-2 border-t border-zinc-100">
                 <div className="text-xs font-semibold text-zinc-800">处理动态与沟通</div>
                 <div className="space-y-2">
@@ -222,7 +399,7 @@ export default function MyTicketsPage({ initialId = null }) {
                     </div>
                   ))}
                 </div>
-                {!['closed', 'cancelled'].includes(current.status) && (
+                {!['closed', 'cancelled', 'rejected'].includes(current.status) && (
                   <form onSubmit={sendReply} className="flex gap-2">
                     <input
                       value={reply}

@@ -125,9 +125,20 @@ function validateExtensionsDir(targetDir) {
   const configFiles = [
     'config/theme.json',
     'config/incident.schema.json',
+    'config/request.schema.json',
     'config/workflow.rules.json',
     'config/portal.layout.json',
   ];
+  const optionalJsonFiles = ['config/declarative.entities.json'];
+  for (const rel of optionalJsonFiles) {
+    const full = path.join(targetDir, rel);
+    if (!fs.existsSync(full)) continue;
+    try {
+      JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch (err) {
+      errors.push(`${rel} JSON 语法错误: ${err.message}`);
+    }
+  }
   for (const rel of configFiles) {
     const full = path.join(targetDir, rel);
     if (!fs.existsSync(full)) {
@@ -141,7 +152,7 @@ function validateExtensionsDir(targetDir) {
     }
   }
 
-  for (const rel of ['hooks/incidentHooks.js']) {
+  for (const rel of ['hooks/incidentHooks.js', 'hooks/requestHooks.js']) {
     const full = path.join(targetDir, rel);
     if (!fs.existsSync(full)) continue;
     try {
@@ -296,16 +307,25 @@ function loadExtensions(forceReload = false) {
     return cachedBundle;
   }
 
+  syncDeclarativeEntities(extDir);
+
   const theme = safeReadJson(path.join(extDir, 'config', 'theme.json'), {});
   const incidentSchema = safeReadJson(path.join(extDir, 'config', 'incident.schema.json'), {});
+  const requestSchema = safeReadJson(path.join(extDir, 'config', 'request.schema.json'), {});
   const workflowRules = safeReadJson(path.join(extDir, 'config', 'workflow.rules.json'), {});
   const portalLayout = safeReadJson(path.join(extDir, 'config', 'portal.layout.json'), {});
 
   let incidentHooks = {};
+  let requestHooks = {};
   try {
     incidentHooks = loadSandboxedHookModule(path.join(extDir, 'hooks', 'incidentHooks.js'));
   } catch (err) {
     console.error('[extensions] incidentHooks error:', err.message);
+  }
+  try {
+    requestHooks = loadSandboxedHookModule(path.join(extDir, 'hooks', 'requestHooks.js'));
+  } catch (err) {
+    console.error('[extensions] requestHooks error:', err.message);
   }
 
   const widgets = compileWidgets(extDir);
@@ -323,10 +343,12 @@ function loadExtensions(forceReload = false) {
     extDir,
     theme,
     incidentSchema,
+    requestSchema,
     workflowRules,
     portalLayout,
     hooks: {
       incident: incidentHooks,
+      request: requestHooks,
     },
     widgetsCode: widgets.code,
     widgetsError: widgets.error,

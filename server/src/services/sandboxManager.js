@@ -556,16 +556,27 @@ async function runAiConfigInstruction({ sessionId, instruction, modelId = null, 
 扩展区文件说明：
 - config/theme.json：品牌名称、主色(primaryColor/primaryHoverColor/accentColor)、圆角、布局密度
 - config/incident.schema.json：事件列表列配置(listColumns)、自定义字段(customFields，支持 text/textarea/select/date，支持 required、requiredOnStatus、showInPortal、showInList)、挂起原因(pendingReasons)、解决代码(resolutionCodes)
-- config/workflow.rules.json：优先级矩阵(priorityMatrix)、事件状态流转白名单(incidentTransitions)、自动分派规则(autoAssignmentRules)
-- config/portal.layout.json：DWP 自助门户标语(heroTitle/heroSubtitle)、公告(announcements)
+- config/request.schema.json：服务请求列表列与公共扩展字段
+- config/declarative.entities.json：★ 声明式业务实体（沙盒热加载及合并生产时会自动同步写入数据库！）：
+  * supportGroups: [{ code:"SG-VISITOR", name:"访客管理组", description:"...", leadUsername:"lead", memberUsernames:["admin","lead"] }]
+  * serviceCatalogCategories: [{ code:"CAT-ADMIN", name:"行政与访客服务", icon:"Layers", description:"..." }]
+  * serviceOfferings: [{ code:"SR-VISITOR", name:"访客入园申请", catalogCategoryCode:"CAT-COLLAB", short_desc:"...", description:"...", estimated_delivery_hours:4, defaultSupportGroupCode:"SG-VISITOR", is_featured:true, form_schema:[{ key:"...", label:"...", type:"text|select|textarea|date", required:true, options:["..."], placeholder:"..." }], approval_flow:[{ step_order:1, step_name:"访客管理组审批", approver_type:"approval_group", support_group_code:"SG-VISITOR", mode:"any" }], fulfillment_template:[] }]
+  * approval_flow 中 approver_type 支持: "direct_manager"(申请人主管) | "assignee_manager"(执行人主管) | "support_group_lead"(支持组负责人) | "approval_group"(指定支持组/委员会, mode 可选 "any" 或签 / "all" 会签)
+- config/workflow.rules.json：优先级矩阵(priorityMatrix)、事件状态流转白名单(incidentTransitions)、自动关单天数(autoCloseResolvedDays)、自动分派规则(autoAssignmentRules)
+- config/portal.layout.json：DWP 自助门户标语(heroTitle/heroSubtitle)、公告(announcements)、快捷入口(quickActions)
 - hooks/incidentHooks.js：事件钩子（beforeCreate / beforeTransition / afterResolve），CommonJS module.exports 导出
+- hooks/requestHooks.js：服务请求钩子，CommonJS module.exports 导出：
+  * beforeCreate(draft, offering, ctx)：支持校验表单字段，且 ctx.findUser(nameOrUsernameOrEmail) 可核验填写的人员是否为本公司在职员工（不存在返回 null，可返回 { ok: false, error: '...' } 拦截提交！）
+  * beforeApprovalDecision(request, decision, ctx)：审批前校验
+  * afterApproved(request, offering, ctx)：全部审批通过后触发！request.form_data 包含用户填写的表单值，可调用 ctx.sendExternalMessage({ channel: 'sms', to: phone, title: '...', content: '...' }) 自动发送短信/消息（沙盒内自动拦截至「拦截通知」面板供验收！）
 - widgets/CustomWidgets.jsx：前端热加载 React 扩展插槽（ConsoleDashboardBanner / IncidentDetailSideWidget / PortalHomeExtraSection），使用 window.React 或标准 JSX
 
 工作规范：
 1. 先调用 list_ext_files / read_ext_file 了解当前文件内容，不要凭空猜测。
-2. 保持修改精准、最小侵入，不要破坏已有结构。
-3. 修改完后必须调用 validate_extensions，若返回错误必须修复直至 ok=true。
-4. 最后用简洁中文总结你修改了哪些文件、生效了什么逻辑，并指导管理员如何在右侧沙盒预览中验收。`;
+2. 当需求涉及新增服务请求、审批组、表单校验、审批后短信/通知逻辑时，优先通过 config/declarative.entities.json + hooks/requestHooks.js 完整实现！
+3. 保持修改精准、最小侵入，不要破坏已有结构。
+4. 修改完后必须调用 validate_extensions，若返回错误必须修复直至 ok=true。
+5. 最后用简洁中文总结你修改了哪些文件、生效了什么逻辑，并指导管理员如何在右侧沙盒预览中完整测试验收。`;
 
     const llmMessages = [
       { role: 'system', content: systemPrompt },

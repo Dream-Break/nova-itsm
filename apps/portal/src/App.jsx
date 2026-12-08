@@ -2,8 +2,10 @@ import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   Home,
+  Layers,
   AlertCircle,
   Ticket,
+  CheckCircle2,
   LogOut,
   ExternalLink,
   FlaskConical,
@@ -20,8 +22,11 @@ import {
 } from './api';
 import LoginPage from './pages/LoginPage';
 import HomePage from './pages/HomePage';
+import CatalogPage from './pages/CatalogPage';
 import ReportIssuePage from './pages/ReportIssuePage';
 import MyTicketsPage from './pages/MyTicketsPage';
+import MyApprovalsPage from './pages/MyApprovalsPage';
+import SpotlightPage from './pages/SpotlightPage';
 
 export default function App() {
   const [sandboxSessionId] = useState(() => initSandboxFromUrl());
@@ -30,6 +35,7 @@ export default function App() {
   const [extensions, setExtensions] = useState(null);
   const [widgets, setWidgets] = useState({});
   const [route, setRoute] = useState({ page: 'home', params: {} });
+  const [pendingApprovals, setPendingApprovals] = useState(0);
   const [demoUsers, setDemoUsers] = useState([]);
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -51,7 +57,8 @@ export default function App() {
           apiFetch('/api/auth/demo-users').catch(() => ({ users: [] })),
         ]);
         setUser(me.user);
-        setDemoUsers((demos.users || []).filter((u) => ['emp1', 'emp2', 'admin'].includes(u.username)));
+        setPendingApprovals(me.pendingApprovals || 0);
+        setDemoUsers((demos.users || []).filter((u) => ['emp1', 'manager', 'emp2', 'admin'].includes(u.username)));
       }
     } catch {
       setToken('');
@@ -79,11 +86,12 @@ export default function App() {
 
   async function handleLogin(loggedUser) {
     setUser(loggedUser);
-    const [, demos] = await Promise.all([
+    const [me, demos] = await Promise.all([
       apiFetch('/api/auth/me'),
       apiFetch('/api/auth/demo-users').catch(() => ({ users: [] })),
     ]);
-    setDemoUsers((demos.users || []).filter((u) => ['emp1', 'emp2', 'admin'].includes(u.username)));
+    setPendingApprovals(me.pendingApprovals || 0);
+    setDemoUsers((demos.users || []).filter((u) => ['emp1', 'manager', 'emp2', 'admin'].includes(u.username)));
     setRoute({ page: 'home', params: {} });
   }
 
@@ -114,8 +122,10 @@ export default function App() {
 
   const navItems = [
     { id: 'home', label: '首页', icon: Home },
+    { id: 'catalog', label: '服务目录', icon: Layers },
     { id: 'report-issue', label: '故障报修', icon: AlertCircle },
     { id: 'my-tickets', label: '我的工单', icon: Ticket },
+    { id: 'my-approvals', label: '待我审批', icon: CheckCircle2, badge: pendingApprovals },
   ];
 
   const isAgent = user.role_code === 'admin' || user.permissions?.includes('console:access');
@@ -144,7 +154,7 @@ export default function App() {
             <nav className="hidden md:flex items-center gap-1 h-full">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const active = route.page === item.id;
+                const active = route.page === item.id || (item.id === 'home' && route.page === 'spotlight');
                 return (
                   <button
                     key={item.id}
@@ -155,6 +165,11 @@ export default function App() {
                   >
                     <Icon className="w-3.5 h-3.5" strokeWidth={1.8} />
                     {item.label}
+                    {item.badge > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold leading-none">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -220,19 +235,26 @@ export default function App() {
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 pb-24 md:pb-8">
         {route.page === 'home' && <HomePage user={user} extensions={extensions} widgets={widgets} onNavigate={navigate} />}
-        {route.page === 'report-issue' && (
-          <ReportIssuePage
-            user={user}
+        {route.page === 'catalog' && (
+          <CatalogPage
             extensions={extensions}
-            initialTitle={route.params?.initialTitle || ''}
+            initialSearch={route.params?.search || ''}
+            initialOfferingId={route.params?.offeringId || null}
             onNavigate={navigate}
           />
         )}
-        {route.page === 'my-tickets' && <MyTicketsPage initialId={route.params?.selectId} />}
+        {route.page === 'spotlight' && (
+          <SpotlightPage user={user} topic={route.params?.topic || 'refresh-2026'} onNavigate={navigate} />
+        )}
+        {route.page === 'report-issue' && <ReportIssuePage user={user} extensions={extensions} onNavigate={navigate} />}
+        {route.page === 'my-tickets' && (
+          <MyTicketsPage initialType={route.params?.selectType} initialId={route.params?.selectId} />
+        )}
+        {route.page === 'my-approvals' && <MyApprovalsPage onCountChange={setPendingApprovals} />}
       </main>
 
       {/* Mobile & Small Tablet Native-Style Bottom Tab Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200 z-40 grid grid-cols-3 h-16 px-1">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200 z-40 grid grid-cols-5 h-16 px-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = route.page === item.id;
@@ -244,7 +266,14 @@ export default function App() {
                 active ? 'text-brand' : 'text-slate-500'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <div className="relative">
+                <Icon className="w-5 h-5" />
+                {item.badge > 0 && (
+                  <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center">
+                    {item.badge}
+                  </span>
+                )}
+              </div>
               <span>{item.label}</span>
             </button>
           );

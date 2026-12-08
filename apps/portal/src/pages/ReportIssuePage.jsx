@@ -53,11 +53,11 @@ const SELF_HELP_HINTS = [
   },
 ];
 
-export default function ReportIssuePage({ user, extensions, initialTitle = '', onNavigate }) {
+export default function ReportIssuePage({ user, extensions, onNavigate }) {
   const [categories, setCategories] = useState([]);
   const [selectedDevice, setSelectedDevice] = useState('NB-2023-0381');
   const [form, setForm] = useState({
-    title: initialTitle || '',
+    title: '',
     description: '',
     category_id: '',
     impact: 'medium',
@@ -160,7 +160,7 @@ export default function ReportIssuePage({ user, extensions, initialTitle = '', o
           单号 <strong className="font-mono text-zinc-950">{created.ticket_no}</strong>（优先级 {created.priority}）已自动路由给对应工程师团队，您将实时收到处理进展。
         </p>
         <div className="flex justify-center gap-3 pt-2">
-          <button onClick={() => onNavigate('my-tickets', { selectId: created.id })} className="px-5 py-2.5 rounded-xl text-xs font-semibold btn-brand">
+          <button onClick={() => onNavigate('my-tickets', { selectType: 'incident', selectId: created.id })} className="px-5 py-2.5 rounded-xl text-xs font-semibold btn-brand">
             查看处理进度
           </button>
           <button

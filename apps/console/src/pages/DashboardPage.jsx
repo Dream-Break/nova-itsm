@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   RefreshCw,
+  CheckCircle2,
+  XCircle,
   ArrowRight,
   AlertTriangle,
   UserPlus,
-  Sparkles,
-  Layers,
-  GitBranch,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { showToast, openPrompt } from '../components/AppDialog';
 import {
   StatusBadge,
   PriorityBadge,
@@ -16,6 +16,7 @@ import {
   SlaBadge,
   AvatarChip,
   SvgDonut,
+  formatDateTime,
   WidgetSlot,
 } from '../components/UiBits';
 
@@ -37,8 +38,10 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
       setActiveQueue((cur) => {
         if (cur) return cur;
         const q = dash?.queues || {};
+        if ((q.myIncidents || []).length > 0) return 'myIncidents';
         if ((q.slaAlerts || []).length > 0) return 'slaAlerts';
         if ((q.groupUnassigned || []).length > 0) return 'groupUnassigned';
+        if ((q.openRequests || []).length > 0) return 'openRequests';
         return 'myIncidents';
       });
     } finally {
@@ -56,8 +59,20 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
     load();
   }
 
+  async function quickApprove(approvalId, action) {
+    let comment = '同意办理';
+    if (action === 'reject') {
+      const val = await openPrompt({ title: '驳回服务请求', placeholder: '请输入驳回理由...', confirmText: '确认驳回', required: true });
+      if (val === null) return;
+      comment = val;
+    }
+    await apiFetch(`/api/approvals/${approvalId}/decide`, { method: 'POST', body: { action, comment } });
+    showToast(action === 'approve' ? '已同意该审批' : '已驳回该审批', 'success');
+    load();
+  }
+
   if (loading && !data) {
-    return <div className="p-6 text-xs text-slate-500">正在加载事件工作台...</div>;
+    return <div className="p-6 text-xs text-slate-500">正在加载运维概览...</div>;
   }
 
   const stats = data?.stats || {};
@@ -68,6 +83,8 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
     { id: 'slaAlerts', label: '组内超期/预警', count: (queues.slaAlerts || []).length, danger: true },
     { id: 'groupUnassigned', label: '本组未认领', count: (queues.groupUnassigned || []).length },
     { id: 'myIncidents', label: '指派给我', count: (queues.myIncidents || []).length },
+    { id: 'openRequests', label: '活跃请求', count: (queues.openRequests || []).length },
+    { id: 'myTasks', label: '履行任务', count: (queues.myTasks || []).length },
   ];
 
   const currentQueueKey = activeQueue || 'slaAlerts';
@@ -75,11 +92,12 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
 
   return (
     <div className="w-full space-y-4">
+      {/* Compact Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-base font-semibold text-slate-900">事件服务台概览（架构 PoC）</h1>
+          <h1 className="text-base font-semibold text-slate-900">服务台运营指挥中心</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {user?.full_name} · {user?.department_name || 'IT 运维部'} · 聚焦事件处置单链路与 AI 热扩展验证
+            {user?.full_name} · {user?.department_name || 'IT 运维部'} · 实时监控工单队列与 SLA 履约状态
           </p>
         </div>
         <button
@@ -90,21 +108,23 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
         </button>
       </div>
 
+      {/* Dynamic Banner Slot */}
       <WidgetSlot widgets={widgets} name="ConsoleDashboardBanner" props={{ stats, user }} />
 
-      {/* 4-Column Incident Metric Band */}
-      <div className="panel grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+      {/* Unified Hairline-Divided Executive Metric Band */}
+      <div className="panel grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         {[
           {
             label: '活跃事件总量',
             value: stats.activeIncidents ?? 0,
             meta: `其中 P1/P2 高优 ${stats.p1p2Active ?? 0} 条`,
+            accent: 'border-l-blue-600',
             onClick: () => onNavigate('incidents'),
           },
           {
             label: 'SLA 超期 / 预警',
             value: `${stats.slaBreachedCount ?? 0} / ${stats.slaAtRiskCount ?? 0}`,
-            meta: (stats.slaBreachedCount || 0) > 0 ? '存在违约需优先调度' : '当前时效健康',
+            meta: (stats.slaBreachedCount || 0) > 0 ? '存在违约需立即调度' : '当前时效健康',
             danger: (stats.slaBreachedCount || 0) > 0,
             onClick: () => onNavigate('incidents'),
           },
@@ -115,10 +135,16 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
             onClick: () => setActiveQueue('groupUnassigned'),
           },
           {
-            label: '累计解决 / 满意度',
-            value: `${report?.kpi?.resolvedIncidents ?? 0} 单`,
-            meta: `CSAT ${stats.csatAvg ?? '5.0'} / 5.0（${stats.csatCount ?? 0} 评）`,
-            onClick: () => onNavigate('incidents'),
+            label: '进行中服务请求',
+            value: stats.openRequestsCount ?? 0,
+            meta: `待我审批 ${stats.pendingApprovalsCount ?? 0} 条`,
+            onClick: () => onNavigate('requests'),
+          },
+          {
+            label: '平均解决耗时 / CSAT',
+            value: `${report?.kpi?.avgResolutionHours ?? 0}h`,
+            meta: `满意度 ${stats.csatAvg ?? '5.0'} / 5.0（${stats.csatCount ?? 0} 评）`,
+            onClick: () => onNavigate('reports'),
           },
         ].map((m) => (
           <button
@@ -135,9 +161,11 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
         ))}
       </div>
 
-      {/* Main Split: Left Incident Queue + Right SLA & PoC Architecture Card */}
+      {/* Main Split: Left Work Queue + Right SLA & Approvals Sidebar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Left 8 Cols: Operational Queue + Analytics Strip */}
         <div className="lg:col-span-8 space-y-4">
+          {/* Operational Queue Table */}
           <div className="panel overflow-hidden">
             <div className="px-4 pt-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1">
@@ -160,15 +188,15 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
                 })}
               </div>
               <button
-                onClick={() => onNavigate('incidents')}
+                onClick={() => onNavigate(activeQueue === 'openRequests' ? 'requests' : activeQueue === 'myTasks' ? 'tasks' : 'incidents')}
                 className="text-[11px] font-medium text-slate-500 hover:text-brand flex items-center gap-0.5 pb-1"
               >
-                全部事件 <ArrowRight className="w-3 h-3" />
+                全部列表 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
 
             {currentList.length === 0 ? (
-              <div className="p-12 text-center text-xs text-slate-400">当前队列已清空，暂无待办事件</div>
+              <div className="p-12 text-center text-xs text-slate-400">当前队列已清空，暂无待办工单</div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -183,6 +211,39 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {currentList.map((item) => {
+                      if (activeQueue === 'openRequests') {
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => onNavigate('request-detail', { id: item.id, ticketNo: item.ticket_no })}
+                            className="hover:bg-slate-50 cursor-pointer"
+                          >
+                            <td className="py-2.5 pl-4 pr-2 font-mono font-semibold text-brand">{item.ticket_no}</td>
+                            <td className="py-2.5 px-2">
+                              <div className="font-medium text-slate-800 truncate max-w-sm">{item.title}</div>
+                              <div className="text-[11px] text-slate-400">{item.offering_name} · 申请人 {item.requester_name}</div>
+                            </td>
+                            <td className="py-2.5 px-2"><StatusBadge status={item.status} type="request" /></td>
+                            <td className="py-2.5 px-2 text-slate-600">{item.support_group_name || '-'}</td>
+                            <td className="py-2.5 pl-2 pr-4 text-right text-slate-400 tabular-nums">{formatDateTime(item.created_at)}</td>
+                          </tr>
+                        );
+                      }
+                      if (activeQueue === 'myTasks') {
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => onNavigate(item.parent_type === 'service_request' ? 'request-detail' : 'tasks', { id: item.parent_id })}
+                            className="hover:bg-slate-50 cursor-pointer"
+                          >
+                            <td className="py-2.5 pl-4 pr-2 font-mono font-medium text-slate-700">{item.task_no}</td>
+                            <td className="py-2.5 px-2 font-medium text-slate-800 truncate max-w-sm">{item.title}</td>
+                            <td className="py-2.5 px-2"><StatusBadge status={item.status} type="task" /></td>
+                            <td className="py-2.5 px-2"><AvatarChip name={item.assignee_name} /></td>
+                            <td className="py-2.5 pl-2 pr-4 text-right text-slate-400 tabular-nums">{formatDateTime(item.created_at)}</td>
+                          </tr>
+                        );
+                      }
                       const prioMeta = PRIORITY_META[item.priority] || PRIORITY_META.P3;
                       return (
                         <tr
@@ -230,6 +291,7 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
             )}
           </div>
 
+          {/* Operational Distribution Breakdown */}
           <div className="panel p-4 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
               <div className="text-xs font-semibold text-slate-700 mb-3">未关闭事件状态分布</div>
@@ -274,8 +336,9 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
           </div>
         </div>
 
-        {/* Right 4 Cols: SLA Donut + Risk Watchlist + PoC Architecture Card */}
+        {/* Right 4 Cols: SLA Compliance Donut + SLA Risk Watchlist + Pending Approvals */}
         <div className="lg:col-span-4 space-y-4">
+          {/* SLA Compliance Health Card */}
           <div className="panel p-4 flex items-center gap-5">
             <SvgDonut
               percent={slaRate}
@@ -283,7 +346,7 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
               label="SLA 达成率"
             />
             <div className="space-y-1.5 text-xs flex-1">
-              <div className="font-semibold text-slate-800">事件服务级别健康度</div>
+              <div className="font-semibold text-slate-800">服务级别健康度</div>
               <div className="flex justify-between text-slate-500">
                 <span>已超期事件</span>
                 <span className="font-mono font-semibold text-rose-600 tabular-nums">{stats.slaBreachedCount ?? 0}</span>
@@ -299,6 +362,7 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
             </div>
           </div>
 
+          {/* SLA Watchlist */}
           <div className="panel overflow-hidden">
             <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
@@ -328,32 +392,47 @@ export default function DashboardPage({ user, widgets, onNavigate }) {
             </div>
           </div>
 
-          {/* PoC Validation Scope Card */}
-          <div className="panel p-4 space-y-3 bg-slate-900 text-slate-100 border-slate-800">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-400" /> 架构 PoC 核心验证点
-              </span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-300">Phase 1</span>
+          {/* Inline Pending Approvals */}
+          <div className="panel overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800">待我审批</span>
+              <span className="text-[11px] font-mono text-slate-400">{(queues.myApprovals || []).length} 条</span>
             </div>
-            <div className="space-y-2 text-[11px] text-slate-300 leading-relaxed">
-              <div className="flex items-start gap-2">
-                <Layers className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
-                <span><strong className="text-white">前后台解耦架构</strong>：DWP 员工门户与运维台独立部署，以事件单打通最小垂直闭环。</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <GitBranch className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                <span><strong className="text-white">AI + Git 配置沙盒</strong>：自然语言调整字段、主题与钩子，独立沙盒实时预览并免重启热合并。</span>
-              </div>
+            <div className="divide-y divide-slate-100">
+              {(queues.myApprovals || []).length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400">暂无待处理审批</div>
+              ) : (
+                queues.myApprovals.map((a) => (
+                  <div key={a.approval_id} className="p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <button
+                        onClick={() => onNavigate('request-detail', { id: a.id, ticketNo: a.ticket_no })}
+                        className="font-mono text-[11px] font-semibold text-brand hover:underline"
+                      >
+                        {a.ticket_no}
+                      </button>
+                      <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">{a.step_name}</span>
+                    </div>
+                    <div className="text-xs font-medium text-slate-800">{a.title}</div>
+                    <div className="text-[11px] text-slate-400">申请人：{a.requester_name}</div>
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        onClick={() => quickApprove(a.approval_id, 'approve')}
+                        className="flex-1 py-1 text-[11px] font-medium rounded bg-emerald-600 text-white hover:bg-emerald-700 flex items-center justify-center gap-1"
+                      >
+                        <CheckCircle2 className="w-3 h-3" /> 同意
+                      </button>
+                      <button
+                        onClick={() => quickApprove(a.approval_id, 'reject')}
+                        className="px-3 py-1 text-[11px] font-medium rounded border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 flex items-center gap-1"
+                      >
+                        <XCircle className="w-3 h-3" /> 驳回
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
-            {user?.role_code === 'admin' && (
-              <button
-                onClick={() => onNavigate('ai-studio')}
-                className="w-full py-1.5 text-xs font-medium rounded-md bg-indigo-500 hover:bg-indigo-400 text-white transition flex items-center justify-center gap-1.5"
-              >
-                <Sparkles className="w-3.5 h-3.5" /> 进入 AI 配置沙盒体验
-              </button>
-            )}
           </div>
         </div>
       </div>

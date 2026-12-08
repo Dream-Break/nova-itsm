@@ -44,9 +44,14 @@ router.get('/me', requireAuth, (req, res) => {
     `SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND channel = 'in_app' AND status = 'unread'`,
     req.user.id
   )?.cnt || 0;
+  const pendingApprovals = queryOne(
+    `SELECT COUNT(*) AS cnt FROM approvals WHERE approver_id = ? AND status = 'pending'`,
+    req.user.id
+  )?.cnt || 0;
   res.json({
     user: req.user,
     unreadNotifications: Number(unreadCount),
+    pendingApprovals: Number(pendingApprovals),
   });
 });
 
