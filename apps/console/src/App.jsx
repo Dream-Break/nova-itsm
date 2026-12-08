@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   BookOpen,
   GitPullRequest,
+  GitBranch,
   Bug,
   Server,
   ChevronLeft,
@@ -40,33 +41,38 @@ import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import IncidentsPage from './pages/IncidentsPage';
 import IncidentDetailPage from './pages/IncidentDetailPage';
+import RequestsPage from './pages/RequestsPage';
+import RequestDetailPage from './pages/RequestDetailPage';
+import TasksPage from './pages/TasksPage';
+import TaskDetailPage from './pages/TaskDetailPage';
+import ApprovalsPage from './pages/ApprovalsPage';
+import ExternalApprovePage from './pages/ExternalApprovePage';
+import ReportsPage from './pages/ReportsPage';
 import AdminPage from './pages/AdminPage';
 import AiStudioPage from './pages/AiStudioPage';
+import CmdbPage from './pages/CmdbPage';
+import WorkflowsPage from './pages/WorkflowsPage';
+import ChangesPage from './pages/ChangesPage';
+import ChangeDetailPage from './pages/ChangeDetailPage';
 
 const PAGE_LABELS = {
   dashboard: '首页',
   incidents: '事件管理',
-  admin: '模型与设置',
+  requests: '服务请求',
+  approvals: '审批中心',
+  changes: '变更管理',
+  cmdb: 'CMDB 拓扑',
+  workflows: '流程引擎',
+  tasks: '任务队列',
+  reports: '运营报表',
+  admin: '平台设置',
   'ai-studio': 'AI 配置沙盒',
 };
 
 const INITIAL_TABS = [{ key: 'dashboard', page: 'dashboard', params: {}, label: '首页', pinned: true }];
 
-const PLANNED_CORE_MODULES = [
-  { id: 'requests', label: '服务请求 (Service Request)', icon: ClipboardList },
-  { id: 'approvals', label: '审批中心 (Approvals)', icon: Stamp },
-  { id: 'tasks', label: '任务协同 (Tasks)', icon: CheckSquare },
-  { id: 'reports', label: '运营报表 (Reports)', icon: BarChart3 },
-];
-
-const PLANNED_ITIL_MODULES = [
-  { id: 'knowledge', label: '知识库 (Knowledge)', icon: BookOpen },
-  { id: 'change', label: '变更管理 (Change)', icon: GitPullRequest },
-  { id: 'problem', label: '问题管理 (Problem)', icon: Bug },
-  { id: 'cmdb', label: '配置管理 (CMDB)', icon: Server },
-];
-
 export default function App() {
+  const [approveToken] = useState(() => new URLSearchParams(window.location.search).get('approveToken') || '');
   const [sandboxSessionId] = useState(() => initSandboxFromUrl());
   const [user, setUser] = useState(null);
   const [booting, setBooting] = useState(true);
@@ -75,20 +81,26 @@ export default function App() {
   const [lookups, setLookups] = useState(null);
   const [demoUsers, setDemoUsers] = useState([]);
 
+  // True Keep-Alive All-Page Multi-Tab Workspace (Ivanti / ServiceNow pattern)
   const [tabs, setTabs] = useState(INITIAL_TABS);
   const [activeTabKey, setActiveTabKey] = useState('dashboard');
 
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
   const [showNotifs, setShowNotifs] = useState(false);
   const [notifList, setNotifList] = useState([]);
+  const [showCreateMenu, setShowCreateMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showMoreNav, setShowMoreNav] = useState(false);
 
+  // ResizeObserver adaptive top nav (Priority+ Smart IT pattern: auto-fits laptop vs wide monitor!)
+  const navContainerRef = useRef(null);
   const tabsScrollRef = useRef(null);
+  const [visibleNavCount, setVisibleNavCount] = useState(6);
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
+  const [searchResults, setSearchResults] = useState({ incidents: [], requests: [], changes: [], cis: [] });
 
   async function loadExtensionsRuntime() {
     const ext = await apiFetch('/api/extensions/bundle');
@@ -110,6 +122,7 @@ export default function App() {
         ]);
         setUser(me.user);
         setUnreadCount(me.unreadNotifications || 0);
+        setPendingApprovals(me.pendingApprovals || 0);
         setLookups(lk);
         setDemoUsers((demos.users || []).filter((u) => u.role_code !== 'employee'));
       }
@@ -132,6 +145,7 @@ export default function App() {
         setShowSearch((v) => !v);
       } else if (evt.key === 'Escape') {
         setShowSearch(false);
+        setShowCreateMenu(false);
         setShowUserMenu(false);
         setShowNotifs(false);
         setShowMoreNav(false);
@@ -146,6 +160,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Keep active tab scrolled cleanly into view (e.g., when clicking 平台设置 wrench)
     const activeEl = tabsScrollRef.current?.querySelector('[data-active-tab="true"]');
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
@@ -153,12 +168,39 @@ export default function App() {
   }, [activeTabKey, tabs.length]);
 
   useEffect(() => {
+    const el = navContainerRef.current;
+    if (!el) return;
+    const recalc = () => {
+      const avail = el.clientWidth;
+      // Reserve ~86px for "更多 ▾" button; each nav item is ~104px
+      const MORE_BTN_W = 86;
+      const ITEM_W = 104;
+      const count = Math.max(2, Math.floor((avail - MORE_BTN_W) / ITEM_W));
+      setVisibleNavCount(count);
+    };
+    recalc();
+    const ro = new ResizeObserver(recalc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [user]);
+
+  useEffect(() => {
     if (!showSearch || !user) return;
     const timer = setTimeout(async () => {
       try {
         const q = encodeURIComponent(searchQuery.trim());
-        const incR = await apiFetch(`/api/incidents?view=all&status=all&search=${q}`);
-        setSearchResults((incR.incidents || []).slice(0, 8));
+        const [incR, reqR, chgR, ciR] = await Promise.all([
+          apiFetch(`/api/incidents?view=all&status=all&search=${q}`),
+          apiFetch(`/api/requests?view=all&search=${q}`),
+          apiFetch(`/api/changes?status=all&search=${q}`).catch(() => ({ changes: [] })),
+          apiFetch(`/api/cmdb/cis?search=${q}`).catch(() => ({ cis: [] })),
+        ]);
+        setSearchResults({
+          incidents: (incR.incidents || []).slice(0, 5),
+          requests: (reqR.requests || []).slice(0, 4),
+          changes: (chgR.changes || []).slice(0, 4),
+          cis: (ciR.cis || []).slice(0, 4),
+        });
       } catch {}
     }, 150);
     return () => clearTimeout(timer);
@@ -173,6 +215,7 @@ export default function App() {
       apiFetch('/api/auth/demo-users').catch(() => ({ users: [] })),
     ]);
     setUnreadCount(me.unreadNotifications || 0);
+    setPendingApprovals(me.pendingApprovals || 0);
     setLookups(lk);
     setDemoUsers((demos.users || []).filter((u) => u.role_code !== 'employee'));
     setTabs(INITIAL_TABS);
@@ -198,13 +241,16 @@ export default function App() {
   }
 
   function navigate(page, params = {}) {
-    const isDetail = page === 'incident-detail';
+    const isDetail = page === 'incident-detail' || page === 'request-detail' || page === 'task-detail' || page === 'change-detail';
     const key = isDetail ? `${page}:${params.id}` : page;
-    const label = isDetail ? params.ticketNo || `INC #${params.id}` : PAGE_LABELS[page] || page;
+    const label = isDetail
+      ? params.ticketNo || (page === 'incident-detail' ? `INC #${params.id}` : page === 'task-detail' ? `TSK #${params.id}` : page === 'change-detail' ? `CHG #${params.id}` : `REQ #${params.id}`)
+      : PAGE_LABELS[page] || page;
 
     setTabs((prev) => {
       const existing = prev.find((t) => t.key === key);
       if (existing) {
+        // Update params (e.g. openCreate trigger token or refreshed ticketNo) without unmounting!
         return prev.map((t) =>
           t.key === key
             ? {
@@ -216,10 +262,11 @@ export default function App() {
         );
       }
       const next = [...prev, { key, page, params: { ...params, _triggerAt: params.openCreate ? Date.now() : 0 }, label, pinned: page === 'dashboard' }];
-      return next.length > 10 ? [next[0], ...next.slice(-9)] : next;
+      return next.length > 12 ? [next[0], ...next.slice(-11)] : next;
     });
     setActiveTabKey(key);
     setShowSearch(false);
+    setShowCreateMenu(false);
     setShowNotifs(false);
     setShowUserMenu(false);
     setShowMoreNav(false);
@@ -252,11 +299,11 @@ export default function App() {
   async function toggleNotifs() {
     const next = !showNotifs;
     setShowNotifs(next);
+    setShowCreateMenu(false);
     setShowUserMenu(false);
-    setShowMoreNav(false);
     if (next) {
       const res = await apiFetch('/api/auth/notifications');
-      setNotifList((res.notifications || []).filter((n) => n.entity_type !== 'service_request'));
+      setNotifList(res.notifications || []);
     }
   }
 
@@ -264,6 +311,11 @@ export default function App() {
     await apiFetch('/api/auth/notifications/mark-read', { method: 'POST', body: {} });
     setUnreadCount(0);
     setNotifList((prev) => prev.map((n) => ({ ...n, status: 'read' })));
+  }
+
+  // Zero-login external signed email approval page
+  if (approveToken) {
+    return <ExternalApprovePage token={approveToken} />;
   }
 
   if (booting) {
@@ -279,10 +331,17 @@ export default function App() {
   const navItems = [
     { id: 'dashboard', label: '首页', icon: LayoutDashboard },
     { id: 'incidents', label: '事件管理', icon: Flame },
+    { id: 'requests', label: '服务请求', icon: ClipboardList },
+    { id: 'approvals', label: '审批中心', icon: Stamp, badge: pendingApprovals },
+    { id: 'changes', label: '变更管理', icon: GitPullRequest },
+    { id: 'cmdb', label: 'CMDB 拓扑', icon: Server },
+    { id: 'workflows', label: '流程引擎', icon: GitBranch },
+    { id: 'tasks', label: '任务队列', icon: CheckSquare },
+    { id: 'reports', label: '运营报表', icon: BarChart3 },
   ];
 
   function renderTabContent(tab) {
-    const isEdgeToEdge = ['incidents', 'incident-detail', 'ai-studio'].includes(tab.page);
+    const isEdgeToEdge = ['incidents', 'incident-detail', 'request-detail', 'task-detail', 'tasks', 'approvals', 'ai-studio', 'requests', 'cmdb', 'workflows', 'changes', 'change-detail'].includes(tab.page);
     return (
       <div
         key={tab.key}
@@ -319,6 +378,47 @@ export default function App() {
             onOpenAiForPage={(p) => navigate('ai-studio', { contextPage: p })}
           />
         )}
+        {tab.page === 'requests' && (
+          <RequestsPage
+            user={user}
+            extensions={extensions}
+            lookups={lookups}
+            openCreateSignal={tab.params?._triggerAt || 0}
+            onNavigate={navigate}
+            onOpenAiForPage={(p) => navigate('ai-studio', { contextPage: p })}
+          />
+        )}
+        {tab.page === 'request-detail' && (
+          <RequestDetailPage
+            requestId={tab.params?.id}
+            user={user}
+            lookups={lookups}
+            onLoaded={(sr) => updateTabLabel('request-detail', sr.id, sr.ticket_no)}
+            onBack={() => navigate('requests')}
+          />
+        )}
+        {tab.page === 'approvals' && <ApprovalsPage user={user} lookups={lookups} onNavigate={navigate} />}
+        {tab.page === 'tasks' && <TasksPage user={user} lookups={lookups} onNavigate={navigate} />}
+        {tab.page === 'task-detail' && (
+          <TaskDetailPage
+            taskId={tab.params?.id}
+            user={user}
+            lookups={lookups}
+            onLoaded={(t) => updateTabLabel('task-detail', t.id, t.task_no)}
+            onNavigate={navigate}
+          />
+        )}
+        {tab.page === 'reports' && <ReportsPage />}
+        {tab.page === 'cmdb' && <CmdbPage lookups={lookups} initialFocusCiId={tab.params?.focusCiId || null} onNavigate={navigate} />}
+        {tab.page === 'workflows' && <WorkflowsPage lookups={lookups} />}
+        {tab.page === 'changes' && <ChangesPage lookups={lookups} openCreateSignal={tab.params?._triggerAt || 0} onNavigate={navigate} />}
+        {tab.page === 'change-detail' && (
+          <ChangeDetailPage
+            changeId={tab.params?.id}
+            onLoaded={(chg) => updateTabLabel('change-detail', chg.id, chg.change_no)}
+            onNavigate={navigate}
+          />
+        )}
         {tab.page === 'admin' && <AdminPage />}
         {tab.page === 'ai-studio' && (
           <AiStudioPage
@@ -339,88 +439,137 @@ export default function App() {
         </div>
       )}
 
-      {/* Tier 1: Clean PoC Top Navigation Header */}
+      {/* Tier 1: Smart IT / Ivanti Adaptive Top Navigation Header (48px, ZERO horizontal scrollbar!) */}
       <header className="h-12 bg-[#0f172a] text-slate-200 px-4 flex items-center justify-between gap-3 shrink-0 border-b border-slate-800 z-30">
+        {/* Left: Brand + ResizeObserver Adaptive Module Nav + Smart IT "更多 ▾" */}
         <div className="flex items-center gap-4 h-full flex-1 min-w-0">
           <button onClick={() => navigate('dashboard')} className="flex items-center gap-2 shrink-0">
             <div className="w-7 h-7 rounded-md bg-brand text-white flex items-center justify-center shadow-sm">
               <Shield className="w-4 h-4" />
             </div>
             <span className="text-[14px] font-semibold text-white tracking-tight">{brandName}</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-300">PoC</span>
           </button>
 
-          <nav className="flex items-center gap-0.5 h-full flex-1 min-w-0">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active =
+          <nav ref={navContainerRef} className="flex items-center gap-0.5 h-full flex-1 min-w-0">
+            {(() => {
+              const isItemActive = (item) =>
                 activeTab?.page === item.id ||
-                (item.id === 'incidents' && activeTab?.page === 'incident-detail');
+                (item.id === 'incidents' && activeTab?.page === 'incident-detail') ||
+                (item.id === 'requests' && activeTab?.page === 'request-detail') ||
+                (item.id === 'changes' && activeTab?.page === 'change-detail') ||
+                (item.id === 'tasks' && activeTab?.page === 'task-detail');
+
+              const shownItems = navItems.slice(0, visibleNavCount);
+              const overflowItems = navItems.slice(visibleNavCount);
+              const overflowHasActive = overflowItems.some(isItemActive);
+              const plannedModules = [
+                { id: 'knowledge', label: '知识库 (Knowledge)', icon: BookOpen },
+                { id: 'problem', label: '问题管理 (Problem)', icon: Bug },
+              ];
+
               return (
-                <button
-                  key={item.id}
-                  onClick={() => navigate(item.id)}
-                  className={`relative h-full px-3 text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
-                    active ? 'text-white bg-white/[0.07]' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                  {active && <span className="absolute left-0 right-0 bottom-0 h-[2.5px] bg-brand" />}
-                </button>
+                <>
+                  {shownItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = isItemActive(item);
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => navigate(item.id)}
+                        className={`relative h-full px-3 text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                          active ? 'text-white bg-white/[0.07]' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{item.label}</span>
+                        {item.badge > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold leading-none tabular-nums">
+                            {item.badge}
+                          </span>
+                        )}
+                        {active && <span className="absolute left-0 right-0 bottom-0 h-[2.5px] bg-brand" />}
+                      </button>
+                    );
+                  })}
+
+                  {/* Smart IT Style Hierarchical "更多 ▾" Menu */}
+                  <div className="relative h-full flex items-center shrink-0">
+                    <button
+                      onClick={() => { setShowMoreNav((v) => !v); setShowCreateMenu(false); setShowNotifs(false); setShowUserMenu(false); }}
+                      className={`relative h-full px-2.5 text-[12.5px] font-medium flex items-center gap-1 whitespace-nowrap transition ${
+                        overflowHasActive || showMoreNav
+                          ? 'text-white bg-white/[0.07]'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                      <span>更多</span>
+                      {overflowItems.length > 0 && (
+                        <span className="text-[10px] px-1 rounded bg-white/10 text-slate-300 font-mono">
+                          +{overflowItems.length}
+                        </span>
+                      )}
+                      <ChevronDown className="w-3 h-3 opacity-75" />
+                      {overflowHasActive && <span className="absolute left-0 right-0 bottom-0 h-[2.5px] bg-brand" />}
+                    </button>
+
+                    {showMoreNav && (
+                      <div className="absolute left-0 top-12 w-56 bg-white rounded-lg shadow-xl border border-slate-200 py-1.5 z-50 text-xs text-slate-700">
+                        {overflowItems.length > 0 && (
+                          <div className="pb-1.5 mb-1.5 border-b border-slate-100">
+                            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              更多业务模块
+                            </div>
+                            {overflowItems.map((item) => {
+                              const Icon = item.icon;
+                              const active = isItemActive(item);
+                              return (
+                                <button
+                                  key={item.id}
+                                  onClick={() => navigate(item.id)}
+                                  className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-50 ${
+                                    active ? 'text-brand font-semibold bg-blue-50/50' : 'text-slate-700'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <Icon className="w-3.5 h-3.5" /> {item.label}
+                                  </span>
+                                  {item.badge > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                      {item.badge}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div>
+                          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            扩展 ITIL 模块（规划中）
+                          </div>
+                          {plannedModules.map((pm) => {
+                            const Icon = pm.icon;
+                            return (
+                              <div
+                                key={pm.id}
+                                className="px-3 py-1.5 flex items-center justify-between text-slate-400 cursor-default"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <Icon className="w-3.5 h-3.5 opacity-70" /> {pm.label}
+                                </span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-400">待启用</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               );
-            })}
-
-            {/* Roadmap Modules Dropdown */}
-            <div className="relative h-full flex items-center shrink-0">
-              <button
-                onClick={() => { setShowMoreNav((v) => !v); setShowNotifs(false); setShowUserMenu(false); }}
-                className={`relative h-full px-2.5 text-[12.5px] font-medium flex items-center gap-1 whitespace-nowrap transition ${
-                  showMoreNav ? 'text-white bg-white/[0.07]' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
-                }`}
-              >
-                <MoreHorizontal className="w-4 h-4" />
-                <span>更多模块</span>
-                <ChevronDown className="w-3 h-3 opacity-75" />
-              </button>
-
-              {showMoreNav && (
-                <div className="absolute left-0 top-12 w-64 bg-white rounded-lg shadow-xl border border-slate-200 py-1.5 z-50 text-xs text-slate-700">
-                  <div className="pb-1.5 mb-1.5 border-b border-slate-100">
-                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Phase 2 核心业务模块（待排期）
-                    </div>
-                    {PLANNED_CORE_MODULES.map((pm) => {
-                      const Icon = pm.icon;
-                      return (
-                        <div key={pm.id} className="px-3 py-1.5 flex items-center justify-between text-slate-500 cursor-default">
-                          <span className="flex items-center gap-2">
-                            <Icon className="w-3.5 h-3.5 opacity-70" /> {pm.label}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">规划中</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div>
-                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      远期 ITIL 扩展
-                    </div>
-                    {PLANNED_ITIL_MODULES.map((pm) => {
-                      const Icon = pm.icon;
-                      return (
-                        <div key={pm.id} className="px-3 py-1.5 flex items-center justify-between text-slate-400 cursor-default">
-                          <span className="flex items-center gap-2">
-                            <Icon className="w-3.5 h-3.5 opacity-60" /> {pm.label}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-400">待启用</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
+            })()}
           </nav>
         </div>
 
@@ -430,19 +579,37 @@ export default function App() {
             className="hidden lg:flex items-center gap-2 px-2.5 py-1.5 w-52 rounded-md border border-slate-700/90 bg-slate-800/70 hover:bg-slate-800 text-xs text-slate-400 justify-between transition"
           >
             <span className="flex items-center gap-1.5 truncate">
-              <Search className="w-3.5 h-3.5" /> 检索事件单号/摘要...
+              <Search className="w-3.5 h-3.5" /> 全局检索单号/摘要...
             </span>
             <kbd className="text-[10px] font-mono px-1 py-0.5 bg-slate-900 border border-slate-700 rounded text-slate-400">
               Ctrl K
             </kbd>
           </button>
 
-          <button
-            onClick={() => navigate('incidents', { openCreate: true })}
-            className="px-2.5 py-1.5 rounded-md text-xs font-medium btn-brand flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" /> 新建事件
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => { setShowCreateMenu((v) => !v); setShowNotifs(false); setShowUserMenu(false); }}
+              className="px-2.5 py-1.5 rounded-md text-xs font-medium btn-brand flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建 <ChevronDown className="w-3 h-3 opacity-80" />
+            </button>
+            {showCreateMenu && (
+              <div className="absolute right-0 top-9 w-44 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50 text-xs text-slate-700">
+                <button onClick={() => navigate('incidents', { openCreate: true })} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
+                  <Flame className="w-3.5 h-3.5 text-rose-500" /> 新建事件 (INC)
+                </button>
+                <button onClick={() => navigate('requests', { openCreate: true })} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
+                  <ClipboardList className="w-3.5 h-3.5 text-blue-500" /> 代客提服务请求 (REQ)
+                </button>
+                <button onClick={() => navigate('changes', { openCreate: true })} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
+                  <GitPullRequest className="w-3.5 h-3.5 text-indigo-600" /> 新建生产变更 (CHG)
+                </button>
+                <button onClick={() => navigate('tasks')} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
+                  <CheckSquare className="w-3.5 h-3.5 text-emerald-600" /> 新建运维任务 (TSK)
+                </button>
+              </div>
+            )}
+          </div>
 
           {user.role_code === 'admin' && (
             <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/80">
@@ -455,12 +622,12 @@ export default function App() {
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">AI 配置沙盒</span>
+                  <span className="hidden xl:inline">AI 配置</span>
                 </button>
               )}
               <button
                 onClick={() => navigate('admin')}
-                title="AI 模型与架构设置"
+                title="平台系统设置"
                 className={`p-1.5 rounded-md transition ${
                   activeTab?.page === 'admin' ? 'bg-white/15 text-white' : 'text-slate-400 hover:bg-white/10 hover:text-white'
                 }`}
@@ -500,6 +667,7 @@ export default function App() {
                         key={n.id}
                         onClick={() => {
                           if (n.entity_type === 'incident' && n.entity_id) navigate('incident-detail', { id: n.entity_id });
+                          else if (n.entity_type === 'service_request' && n.entity_id) navigate('request-detail', { id: n.entity_id });
                         }}
                         className={`p-3 text-xs cursor-pointer hover:bg-slate-50 ${n.status === 'unread' ? 'bg-blue-50/40' : ''}`}
                       >
@@ -515,7 +683,7 @@ export default function App() {
 
           <div className="relative pl-1.5 border-l border-slate-700/80">
             <button
-              onClick={() => { setShowUserMenu((v) => !v); setShowNotifs(false); setShowMoreNav(false); }}
+              onClick={() => { setShowUserMenu((v) => !v); setShowCreateMenu(false); setShowNotifs(false); }}
               className="flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-white/10 transition"
             >
               <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[11px] font-semibold" style={{ backgroundColor: user.avatar_color || '#2563eb' }}>
@@ -556,7 +724,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Tier 2: Persistent Keep-Alive Multi-Page Workspace Tabs */}
+      {/* Tier 2: Persistent Keep-Alive Multi-Page Workspace Tabs with Left/Right Scroll Controls */}
       <div className="h-9 bg-slate-100/90 border-b border-slate-200 px-2 flex items-center justify-between gap-1.5 shrink-0 overflow-hidden">
         {tabs.length > 5 && (
           <button
@@ -570,7 +738,7 @@ export default function App() {
         <div ref={tabsScrollRef} className="flex items-end gap-1 overflow-x-auto overflow-y-hidden h-full pt-1.5 flex-1 min-w-0">
           {tabs.map((t) => {
             const active = t.key === activeTabKey;
-            const isTicket = t.page === 'incident-detail';
+            const isTicket = t.page === 'incident-detail' || t.page === 'request-detail' || t.page === 'task-detail' || t.page === 'change-detail';
             return (
               <div
                 key={t.key}
@@ -620,7 +788,7 @@ export default function App() {
         {tabs.map((tab) => renderTabContent(tab))}
       </main>
 
-      {/* Ctrl+K Global Command Palette (Incidents) */}
+      {/* Ctrl+K Global Command Palette */}
       {showSearch && (
         <div onClick={() => setShowSearch(false)} className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-start justify-center pt-20 p-4">
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden">
@@ -630,16 +798,16 @@ export default function App() {
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="输入事件单号（INC）或关键词快速跳转..."
+                placeholder="输入单号（INC / REQ）或关键词快速跳转..."
                 className="flex-1 text-sm focus:outline-none"
               />
               <button onClick={() => setShowSearch(false)} className="text-[11px] text-slate-400 hover:text-slate-700">ESC</button>
             </div>
             <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-              {searchResults.length > 0 ? (
+              {searchResults.incidents.length > 0 && (
                 <div className="p-2">
                   <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">事件 (Incident)</div>
-                  {searchResults.map((inc) => (
+                  {searchResults.incidents.map((inc) => (
                     <button key={inc.id} onClick={() => navigate('incident-detail', { id: inc.id, ticketNo: inc.ticket_no })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="font-mono text-xs font-semibold text-brand">{inc.ticket_no}</span>
@@ -650,13 +818,57 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-              ) : (
-                <div className="p-8 text-center text-xs text-slate-400">未找到匹配事件</div>
+              )}
+              {searchResults.requests.length > 0 && (
+                <div className="p-2">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">服务请求 (Service Request)</div>
+                  {searchResults.requests.map((r) => (
+                    <button key={r.id} onClick={() => navigate('request-detail', { id: r.id, ticketNo: r.ticket_no })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-brand">{r.ticket_no}</span>
+                        <span className="text-xs text-slate-800 truncate">{r.title}</span>
+                      </div>
+                      <StatusBadge status={r.status} type="request" />
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(searchResults.changes || []).length > 0 && (
+                <div className="p-2">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">变更 (Change)</div>
+                  {searchResults.changes.map((c) => (
+                    <button key={c.id} onClick={() => navigate('change-detail', { id: c.id, ticketNo: c.change_no })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-indigo-600">{c.change_no}</span>
+                        <span className="text-xs text-slate-800 truncate">{c.title}</span>
+                      </div>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{c.status}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(searchResults.cis || []).length > 0 && (
+                <div className="p-2">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">CMDB 配置项 (CI)</div>
+                  {searchResults.cis.map((ci) => (
+                    <button key={ci.id} onClick={() => navigate('cmdb', { focusCiId: ci.id })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-emerald-700">{ci.ci_code}</span>
+                        <span className="text-xs text-slate-800 truncate">{ci.name}</span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">{ci.ip_address || ci.layer}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {searchResults.incidents.length === 0 && searchResults.requests.length === 0 && (searchResults.changes || []).length === 0 && (searchResults.cis || []).length === 0 && (
+                <div className="p-8 text-center text-xs text-slate-400">未找到匹配记录</div>
               )}
             </div>
           </div>
         </div>
       )}
+      {/* Global Enterprise Toast & Confirm/Prompt Modal Host */}
       <AppDialogHost />
     </div>
   );

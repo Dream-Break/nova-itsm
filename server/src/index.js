@@ -13,14 +13,23 @@ const { seedIfEmpty } = require('./db/seed');
 const { queryOne } = require('./db');
 const { requireAuth } = require('./middleware/auth');
 const { ensureExtensionsRepo, loadExtensions, reloadExtensions } = require('./services/extensionLoader');
+const { startScheduler, stopScheduler } = require('./services/schedulerService');
 const { ensureSandboxRunning, shutdownAllSandboxes } = require('./services/sandboxManager');
 
 const authRoutes = require('./routes/auth');
 const dashboardRoutes = require('./routes/dashboard');
 const incidentRoutes = require('./routes/incidents');
+const requestRoutes = require('./routes/requests');
+const taskRoutes = require('./routes/tasks');
 const adminRoutes = require('./routes/admin');
 const extensionRoutes = require('./routes/extensions');
 const aiSandboxRoutes = require('./routes/aiSandbox');
+const savedViewRoutes = require('./routes/savedViews');
+const approvalRoutes = require('./routes/approvals');
+const reportRoutes = require('./routes/reports');
+const cmdbRoutes = require('./routes/cmdb');
+const workflowRoutes = require('./routes/workflows');
+const changeRoutes = require('./routes/changes');
 
 // Initialize DB & Extension Git Repo
 seedIfEmpty();
@@ -32,13 +41,14 @@ app.use(cors({ origin: true, credentials: true }));
 
 /**
  * Transparent Sandbox Proxy (Main Server Only):
- * Routes frontend requests carrying `X-Sandbox-Session` (or `?sandboxSession=`)
- * directly to the session's isolated Sandbox Node process + Git worktree + cloned DB.
+ * If any frontend request carries `X-Sandbox-Session` (or `?sandboxSession=`),
+ * route it directly to that session's isolated Sandbox Node process + Git worktree + cloned DB!
  */
 if (!IS_SANDBOX) {
   app.use('/api', async (req, res, next) => {
     const sandboxId = String(req.headers['x-sandbox-session'] || req.query.sandboxSession || '').trim();
     if (!sandboxId) return next();
+    // Never proxy control plane or health routes
     if (req.path.startsWith('/ai-sandbox') || req.path === '/health') return next();
 
     try {
@@ -93,11 +103,13 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Internal hot-reload trigger (used by sandbox manager after file edit)
 app.post('/api/internal/reload', (req, res) => {
   const ext = reloadExtensions();
   res.json({ ok: true, version: ext.version });
 });
 
+// Attachment download endpoint
 app.get('/api/attachments/:id/download', requireAuth, (req, res) => {
   const att = queryOne('SELECT * FROM attachments WHERE id = ?', Number(req.params.id));
   if (!att) return res.status(404).json({ error: '附件不存在' });
@@ -109,8 +121,16 @@ app.get('/api/attachments/:id/download', requireAuth, (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/incidents', incidentRoutes);
+app.use('/api/approvals', approvalRoutes);
+app.use('/api/reports', reportRoutes);
+app.use('/api', requestRoutes); // mounts /api/catalog, /api/requests, /api/approvals/pending & decide
+app.use('/api/tasks', taskRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/extensions', extensionRoutes);
+app.use('/api/saved-views', savedViewRoutes);
+app.use('/api/cmdb', cmdbRoutes);
+app.use('/api/workflows', workflowRoutes);
+app.use('/api/changes', changeRoutes);
 if (!IS_SANDBOX) {
   app.use('/api/ai-sandbox', aiSandboxRoutes);
 }
@@ -125,9 +145,11 @@ const server = app.listen(PORT, () => {
   console.log(
     `[NovaITSM Server] listening on http://localhost:${PORT} (mode=${IS_SANDBOX ? `sandbox:${SANDBOX_SESSION_ID}` : 'production'})`
   );
+  startScheduler();
 });
 
 function cleanup() {
+  stopScheduler();
   if (!IS_SANDBOX) shutdownAllSandboxes();
   server.close(() => process.exit(0));
 }
